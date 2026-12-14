@@ -15,6 +15,7 @@ import httpx
 
 from dotenv import load_dotenv
 from telegram import Update
+from telegram.error import Conflict
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -57,7 +58,7 @@ URL = (
     f"v1beta/models/{MODEL}:generateContent"
 )
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s: %(message)s')
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 memory = load_memory()
@@ -70,6 +71,37 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "Men UZ AI BOTman! 🤖\n\n"
         "Savolingizni yozing, javob beraman!"
     )
+
+
+async def send_reply(msg, text):
+    """Telegramga javob yuborish: 4096 belgi limiti, HTML->oddiy matn fallback, to'liq log."""
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [text]
+    for chunk in chunks:
+        try:
+            await msg.reply_text(chunk)
+            logging.info("Telegramga matn yuborildi (%d belgi)", len(chunk))
+        except Exception:
+            logging.exception("Telegramga yuborish xatosi (chat_id=%s)", msg.chat_id)
+            raise
+
+
+async def on_error(update, context: ContextTypes.DEFAULT_TYPE):
+    err = context.error
+    if isinstance(err, Conflict):
+        logging.error("TELEGRAM CONFLICT: boshqa bot nusxasi getUpdates qilyapti: %s", err)
+    else:
+        logging.error("Handler xatosi", exc_info=err)
+    try:
+        if isinstance(update, Update) and update.effective_message and not isinstance(err, Conflict):
+            await update.effective_message.reply_text("Xatolik yuz berdi, qayta urinib ko'ring.")
+    except Exception:
+        logging.exception("Xato haqida xabar yuborilmadi")
+
+
+async def post_init(app):
+    await app.bot.delete_webhook(drop_pending_updates=True)
+    me = await app.bot.get_me()
+    logging.info("Bot ulandi: @%s", me.username)
 
 
 async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -175,7 +207,11 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
             response.raise_for_status()
 
         data = response.json()
-        reply = data["choices"][0]["message"]["content"]
+        reply = data["choices"][0]["message"].get("content") or ""
+        reply = re.sub(r"<think>.*?</think>", "", reply, flags=re.S).strip()
+        if not reply:
+            logging.error("Groq bo'sh javob qaytardi: %s", json.dumps(data)[:1000])
+            reply = "Kechirasiz, hozir javob tayyorlay olmadim. Qayta urinib ko'ring."
         print("GROQ JAVOBI OLINDI:", repr(reply[:200]), flush=True)
     code_match = re.search(r"```(?:python|py)?\s*(.*?)```", reply, re.S | re.I)
     if code_match:
@@ -195,15 +231,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
         memory[user_id] = history[-100:]
         save_memory(memory)
-        try:
-            print("TELEGRAMGA YUBORISH BOSHLANDI", flush=True)
-            await update.effective_message.reply_text(
-                reply, connect_timeout=5, read_timeout=10,
-                write_timeout=10, pool_timeout=5
-            )
-            print('TELEGRAM MATN YUBORILDI', flush=True)
-        except Exception as e:
-            print('TELEGRAM YUBORISH XATOSI:', repr(e), flush=True)
+        await send_reply(msg, reply)
         audio_path = None
         try:
             with tempfile.NamedTemporaryFile(suffix='.mp3', delete=False) as tmp:
@@ -288,7 +316,8 @@ def main():
     if not BOT_TOKEN or not GROQ_API_KEY:
         raise ValueError("API kalitlari .env faylida topilmadi!")
 
-    app = Application.builder().token(BOT_TOKEN).build()
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_error_handler(on_error)
 
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
@@ -300,7 +329,7 @@ def main():
 
     print("UZ AI BOT ishga tushdi!")
 
-    app.run_polling()
+    app.run_polling(drop_pending_updates=True, allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
