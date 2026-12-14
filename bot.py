@@ -74,13 +74,22 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
     print("ANSWER FUNKSIYASI ISHLADI", flush=True)
-    question = update.message.text or update.message.caption or ("Ovozli xabarni tingla, mazmunini tushun va foydalanuvchi tilida javob ber." if update.message.voice else "Rasmni tahlil qiling.")
+    msg = update.effective_message
+    if msg is None or update.effective_user is None:
+        return
+    text_in = msg.text or msg.caption
+    if not (text_in or msg.photo or msg.voice):
+        return
+    question = text_in or (
+        "Ovozli xabarni tingla, mazmunini tushun va foydalanuvchi tilida javob ber."
+        if msg.voice else "Rasmni tahlil qiling."
+    )
 
     user_id = str(update.effective_user.id)
     history = memory.setdefault(user_id, [])
     parts = [{"text": question}]
-    if update.message.photo:
-        photo = update.message.photo[-1]
+    if msg.photo:
+        photo = msg.photo[-1]
         image_file = await context.bot.get_file(photo.file_id)
         image_bytes = await image_file.download_as_bytearray()
         parts.append({
@@ -90,8 +99,8 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
             }
         })
 
-    if update.message.voice:
-        voice_file = await context.bot.get_file(update.message.voice.file_id)
+    if msg.voice:
+        voice_file = await context.bot.get_file(msg.voice.file_id)
         voice_bytes = await voice_file.download_as_bytearray()
 
         async with httpx.AsyncClient(timeout=120) as client:
@@ -129,7 +138,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if text and role in ("user", "assistant"):
             messages.append({"role": role, "content": text})
 
-    if update.message.photo:
+    if msg.photo:
             image_b64 = base64.b64encode(image_bytes).decode("utf-8")
             messages.append({
                 "role": "user",
@@ -201,7 +210,7 @@ async def answer(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 audio_path = tmp.name
             await edge_tts.Communicate(text=reply, voice="uz-UZ-SardorNeural").save(audio_path)
             with open(audio_path, 'rb') as audio_file:
-                await update.message.reply_voice(voice=audio_file)
+                await msg.reply_voice(voice=audio_file)
         except Exception:
             logging.exception('Ovozli javob yuborilmadi')
         finally:
